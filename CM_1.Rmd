@@ -1,0 +1,428 @@
+---
+title: "Analisis Data Sakila"
+author: "Michael Petra Pakpahan"
+date: "2026-05-20"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+---
+<style>
+
+body {
+  font-family: Arial, sans-serif;
+  line-height: 1.8;
+  background-color: #f8f9fa;
+  color: #2c3e50;
+}
+
+h1 {
+  color: #1f4e79;
+  border-bottom: 3px solid #1f4e79;
+  padding-bottom: 10px;
+}
+
+h2 {
+  color: #2874a6;
+}
+
+pre {
+  background-color: #f4f4f4;
+  border-left: 5px solid #2980b9;
+  padding: 10px;
+  border-radius: 8px;
+}
+
+code {
+  color: #c0392b;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+th {
+  background-color: #2980b9;
+  color: white;
+  padding: 10px;
+}
+
+td {
+  padding: 8px;
+  border: 1px solid #ddd;
+}
+
+</style>
+
+
+# A. Pendahuluan
+
+Data ini berisi informasi terkait kinerja operasional dan keuangan perusahaan rental film yang mencakup aktivitas penyewaan di dua cabang toko.
+
+# B.Tujuan
+
+Analisis ini bertujuan untuk mengevaluasi kinerja bisnis rental film secara menyeluruh melalui tiga pendekatan utama. 1 : Analisis ini ingin mengidentifikasi genre film mana yang paling banyak diminati dan paling berkontribusi terhadap pendapatan. 2 : Analisis ini bertujuan untuk mengelompokkan pelanggan berdasarkan tingkat loyalitas dan kontribusi pendapatan. 3 : Analisis ini ingin membandingkan performa dua toko yang beroperasi, apakah keduanya berkontribusi secara setara atau terdapat kesenjangan yang perlu ditindaklanjuti.
+
+# C. Langkah-langkah
+
+## 1. Persiapan
+
+```{r}
+library(DBI)        
+library(RMySQL)     
+library(dplyr)      
+library(ggplot2)
+```
+
+```{r}
+con <- DBI::dbConnect(odbc::odbc(),
+Driver = "MySQL ODBC 8.0 ANSI Driver",
+Server = "127.0.0.1",
+Database = "sakila",
+UID = "root",
+PWD = "Petrapakpahan27", 
+Port = 3306)
+```
+
+## 2. Melihat Nama Tabel
+
+```{r}
+dbListTables(con)
+```
+
+## 3. Memilih Variabel dan Melihat Struktur dan Kualitas Data
+
+```{r}
+# Memilih Variabel untuk Dijadikan Variabel Baru
+genre_data <- dbGetQuery(con, "
+  SELECT 
+    c.name AS genre,
+    COUNT(r.rental_id) AS total_sewa,
+    SUM(p.amount) AS total_revenue,
+    AVG(p.amount) AS rata_rata_revenue
+  FROM category c
+  JOIN film_category fc ON c.category_id = fc.category_id
+  JOIN film f ON fc.film_id = f.film_id
+  JOIN inventory i ON f.film_id = i.film_id
+  JOIN rental r ON i.inventory_id = r.inventory_id
+  JOIN payment p ON r.rental_id = p.rental_id
+  GROUP BY c.name
+  ORDER BY total_revenue DESC
+")
+```
+
+```{r}
+# Melihat Struktur Data Genre
+str(genre_data)
+head(genre_data)
+colSums(is.na(genre_data))
+```
+
+```{r}
+# Memilih Variabel Pada Data Customer
+customer_data <- dbGetQuery(con,"
+SELECT
+    c.customer_id,
+    CONCAT(c.first_name, ' ', c.last_name) AS customer_name,
+    COUNT(r.rental_id) AS total_rental,
+    SUM(p.amount) AS total_spending,
+    MAX(r.rental_date) AS last_rental_date
+FROM customer c
+JOIN rental r
+    ON c.customer_id = r.customer_id
+JOIN payment p
+    ON r.rental_id = p.rental_id
+GROUP BY c.customer_id, customer_name
+")
+```
+
+```{r}
+# Melihat Struktur Pada Data Customer
+str(customer_data)
+head(customer_data)
+colSums(is.na(customer_data))
+```
+
+```{r}
+# MENGUBAH FORMAT TANGGAL
+customer_data$last_rental_date <- as.Date(
+  customer_data$last_rental_date
+)
+```
+
+```{r}
+# Memilih Variabel Pada Data Store
+store_data <- dbGetQuery(con,"
+SELECT
+    s.store_id,
+    COUNT(DISTINCT i.inventory_id) AS total_inventory,
+    COUNT(r.rental_id) AS total_rental,
+    SUM(p.amount) AS total_revenue,
+    ROUND(
+        COUNT(r.rental_id) /
+        COUNT(DISTINCT i.inventory_id),
+        2
+    ) AS rental_per_inventory,
+    ROUND(
+        SUM(p.amount) /
+        COUNT(DISTINCT i.inventory_id),
+        2
+    ) AS revenue_per_inventory
+FROM store s
+JOIN inventory i
+    ON s.store_id = i.store_id
+LEFT JOIN rental r
+    ON i.inventory_id = r.inventory_id
+LEFT JOIN payment p
+    ON r.rental_id = p.rental_id
+GROUP BY s.store_id
+")
+```
+
+```{r}
+# Melihat struktur Data Pada Data Store
+str(store_data)
+head(store_data)
+colSums(is.na(store_data))
+```
+
+# D. Analisis Deskriptif
+
+## 1. Evaluasi Pendapatan dan Popularitas Film
+
+```{r}
+genre_summary <- genre_data %>%
+  mutate(
+    pct_revenue = total_revenue / sum(total_revenue) * 100,
+    pct_sewa    = total_sewa / sum(total_sewa) * 100
+  ) %>%
+  arrange(desc(total_revenue))
+```
+
+Analisis dilakukan untuk mengidentifikasi genre film yang paling diminati pelanggan berdasarkan proporsi jumlah rental serta genre yang paling berkontribusi terhadap pendapatan bisnis berdasarkan persentase revenue yang dihasilkan. Persentase kontribusi revenue terhadap total pendapatan bisnis dihitung menggunakan rumus berikut:$$
+\text{Pct Revenue}_j =
+\frac{\text{Total Revenue}_j}
+{\sum_{j=1}^{k} \text{Total Revenue}_j}
+\times 100\%
+$$ Dengan $$
+\text{Total Revenue}_j =
+\sum_{i=1}^{n} Payment_{ij}$$
+
+Persentase jumlah rental terhadap total aktivitas rental bisnis dihitung menggunakan rumus berikut:$$
+\text{Total Sewa}_j =
+\sum_{i=1}^{n} Rental_{ij}$$
+
+
+```{r}
+# ranking berdasarkan revenue
+genre_data %>% arrange(desc(total_revenue))
+
+# ranking berdasarkan total sewa
+genre_data %>% arrange(desc(total_sewa))
+```
+
+Setelah dilakukan perhitungan, data genre diurutkan berdasarkan total sewa untuk mengetahui genre film yang paling sering dirental oleh pelanggan. Selanjutnya, data juga diurutkan berdasarkan total pendapatan pada masing-masing genre untuk mengetahui genre yang memberikan kontribusi terbesar terhadap pendapatan bisnis rental film.
+
+Berdasarkan hasil pengurutan total pendapatan, genre Sports, Sci-Fi, dan Animation menempati peringkat teratas sebagai genre dengan kontribusi revenue terbesar. Sementara itu, berdasarkan total sewa, genre Sports, Animation, dan Action merupakan genre yang paling sering dirental pelanggan.
+
+Genre Sports menempati peringkat tertinggi baik dari sisi total sewa maupun total pendapatan, sehingga dapat disimpulkan bahwa genre tersebut merupakan genre yang paling diminati sekaligus paling menguntungkan bagi bisnis rental film.
+
+```{r}
+# bar chart total revenue
+ggplot(genre_data, aes(x = reorder(genre, total_revenue), y = total_revenue)) +
+  geom_col(fill = "#2980b9") +
+  coord_flip() +
+  labs(title = "Total Revenue per Genre",
+       x = "Genre", y = "Total Revenue (USD)") +
+  theme_minimal()
+
+# bar chart total sewa
+ggplot(genre_data, aes(x = reorder(genre, total_sewa), y = total_sewa)) +
+  geom_col(fill = "#27ae60") +
+  coord_flip() +
+  labs(title = "Total Sewa per Genre",
+       x = "Genre", y = "Jumlah Sewa") +
+  theme_minimal()
+```
+
+Dilakukan visuali untuk melihat perbandingan performa antar genre film berdasarkan total revenue dan total sewa. \# 2. Segmentasi Nilai dan Loyalitas Pelanggan
+
+```{r}
+# Menghitung Tingkat Keaktifan Pelanggan
+tanggal_referensi <- max(customer_data$last_rental_date)
+
+customer_data <- customer_data %>%
+  mutate(
+    selisih_hari_rental_terakhir =
+      as.numeric(tanggal_referensi - last_rental_date)
+  )
+```
+
+Dilakukan perhitungan tingkat keaktifan pelanggan berdasarkan selisih waktu sejak pelanggan terakhir melakukan rental. Dengan rumus sebagai berikut $$
+\text{Selisih Hari}_i =
+\text{Tanggal Acuan} -
+\text{Tanggal Rental Terakhir}_i$$
+
+Semakin kecil selisih waktu tersebut, maka pelanggan dianggap semakin aktif dalam melakukan transaksi rental film. Ini dilakukan untuk mengetahui pelanggan yang masih sering melakukan rental dan pelanggan yang sudah lama tidak melakukan transaksi, sehingga perusahaan dapat menentukan strategi yang lebih sesuai untuk setiap pelanggan.
+
+```{r}
+# MEMBUAT SEGMENTASI 
+customer_data <- customer_data %>%
+  mutate(
+    segment = case_when(
+
+      total_spending >= 150 &
+      total_rental >= 35 &
+      selisih_hari_rental_terakhir <= 30
+      ~ "VIP Customer",
+
+      total_spending >= 100 &
+      total_rental >= 20
+      ~ "Active Customer",
+
+      total_rental >= 10
+      ~ "Occasional Customer",
+
+      TRUE
+      ~ "Dormant Customer"
+    )
+  )
+```
+
+Pelanggan dikelompokkan berdasarkan tingkat loyalitas dan kontribusi pendapatan menggunakan variabel total rental, total spending, dan tingkat keaktifan pelanggan. Pengelompokan dilakukan untuk mengetahui karakteristik pelanggan berdasarkan aktivitas rental dan kontribusinya terhadap bisnis rental film
+
+Variabel total rental diperoleh dengan menjumlahkan seluruh aktivitas rental yang dilakukan oleh setiap pelanggan menggunakan rumus berikut: $$
+\text{Total Rental}_i =
+\sum_{j=1}^{n} Rental_{ij}$$
+
+Variabel total spending diperoleh dengan menjumlahkan seluruh pembayaran yang dilakukan oleh setiap pelanggan dalam aktivitas rental film menggunakan rumus berikut: $$
+\text{Total Spending}_i =
+\sum_{j=1}^{n} Payment_{ij}$$
+
+Variabel selisih hari rental terakhir diperoleh dengan menghitung selisih antara tanggal acuan dan tanggal rental terakhir pelanggan menggunakan rumus berikut: $$
+\text{selisih hari rental}_i =
+\text{Tanggal Acuan} -
+\text{Tanggal Rental Terakhir}_i$$ Setelah dilakukan perhitungan total rental, total spending, dan selisih hari rental terakhir, pelanggan kemudian dikelompokkan ke dalam beberapa segmen berdasarkan tingkat aktivitas dan kontribusinya terhadap bisnis rental film.
+
+Pelanggan dengan total spending lebih dari 150, total rental lebih dari 35 kali, dan selisih hari rental kurang dari atau sama dengan 30 hari dimasukkan ke dalam kategori VIP Customer.
+
+Pelanggan dengan total spending lebih dari 100 dan total rental lebih dari 20 kali dimasukkan ke dalam kategori Active Customer.
+
+Pelanggan dengan total rental lebih dari atau sama dengan 10 kali dimasukkan ke dalam kategori Occasional Customer.
+
+Sementara itu, pelanggan dengan total rental kurang dari 10 dimasukkan ke dalam kategori Dormant Customer.
+
+```{r}
+# Summary Segmentasi
+summary_segmen <- customer_data %>%
+  group_by(segment) %>%
+  summarise(
+    total_customer = n(),
+    avg_rental = mean(total_rental),
+    avg_spending = mean(total_spending),
+    total_revenue = sum(total_spending)
+  )
+
+print(summary_segmen)
+```
+
+Hasil segmentasi menunjukkan bahwa meskipun jumlah pelanggan VIP relatif sedikit, pelanggan pada segmen tersebut memiliki tingkat aktivitas rental dan pengeluaran yang lebih tinggi dibandingkan segmen lainnya. Di sisi lain, segmen Active Customer memberikan kontribusi revenue terbesar karena memiliki jumlah pelanggan yang jauh lebih banyak.
+
+```{r}
+# Visualisasi Jumlah Customer
+ggplot(summary_segmen,
+       aes(x = segment,
+           y = total_customer,
+           fill = segment)) +
+  geom_bar(stat = "identity") +
+  labs(
+    title = "Jumlah Customer per Segment",
+    x = "Segment",
+    y = "Jumlah Customer"
+  ) +
+  theme_minimal()
+```
+
+```{r}
+# Visualisasi reveneu per segment
+ggplot(summary_segmen,
+       aes(x = segment,
+           y = total_revenue,
+           fill = segment)) +
+  geom_bar(stat = "identity") +
+  labs(
+    title = "Revenue Berdasarkan Segment Pelanggan",
+    x = "Segment",
+    y = "Total Revenue"
+  ) +
+  theme_minimal()
+```
+Dilakukan visualisasi barchart agar dapat lebih mudah melihat hubungan persegment dengan total revenue
+```{r}
+# Scatter Plot Segmentasi
+ggplot(customer_data,
+       aes(x = total_rental,
+           y = total_spending,
+           color = segment)) +
+  geom_point(size = 3) +
+  labs(
+    title = "Segmentasi Pelanggan",
+    x = "Jumlah Rental",
+    y = "Total Spending"
+  ) +
+  theme_minimal()
+```
+
+Berdasarkan scatter plot "Segmentasi Pelanggan", data menunjukkan adanya korelasi positif yang sangat kuat dan berpola linear antara jumlah rental dan total pengeluaran. Hal ini mengindikasikan bahwa peningkatan loyalitas secara langsung berbanding lurus dengan peningkatan pendapatan bisnis.
+
+```{r}
+# TOP 10 CUSTOMER TERBAIK
+top_customer <- customer_data %>%
+  arrange(desc(total_spending)) %>%
+  head(10)
+
+print(top_customer)
+```
+Berdasarkan hasil pengurutan data menggunakan variabel total_spending, diperoleh 10 customer dengan total pengeluaran tertinggi. Hasil menunjukkan bahwa beberapa customer memiliki tingkat transaksi yang jauh lebih tinggi dibanding customer lainnya. Customer seperti ELEANOR HUNT, KARL SEAL, dan CLARA SHAW dapat dikategorikan sebagai pelanggan loyal karena memiliki frekuensi rental dan total pengeluaran yang tinggi.
+ 
+## 3. Perbanding Performa Toko
+```{r}
+# VISUALISASI REVENUE STORE
+ggplot(store_data,
+       aes(x = factor(store_id),
+           y = total_revenue,
+           fill = factor(store_id))) +
+  geom_bar(stat = "identity") +
+  labs(
+    title = "Total Revenue per Store",
+    x = "Store",
+    y = "Revenue"
+  ) +
+  theme_minimal()
+```
+Berdasarkan grafik barchart total revenue per store, terlihat bahwa Store 1 dan Store 2 menghasilkan pendapatan yang relatif setara. Meskipun demikian, Store 1 mencatat total revenue sedikit lebih besar dibandingkan Store 2. Kondisi ini mengindikasikan bahwa kontribusi kedua store terhadap total pendapatan perusahaan cukup merata.
+```{r}
+# VISUALISASI EFISIENSI INVENTORY
+ggplot(store_data,
+       aes(x = factor(store_id),
+           y = revenue_per_inventory,
+           fill = factor(store_id))) +
+  geom_bar(stat = "identity") +
+  labs(
+    title = "Revenue per Inventory",
+    x = "Store",
+    y = "Revenue per Inventory"
+  ) +
+  theme_minimal()
+```
+Berdasarkan grafik barchart revenue per inventory, kedua store menunjukkan tingkat produktivitas inventory yang hampir identik. Store 1 menghasilkan revenue per inventory sedikit lebih besar dibandingkan Store 2, sehingga dapat dikatakan bahwa pengelolaan inventory pada kedua store sudah cukup optimal dan merata.
+
+```{r}
+# STORE PALING EFISIEN
+store_efficiency <- store_data %>%
+  arrange(desc(revenue_per_inventory))
+
+print(store_efficiency)
+```
+Analisis store efficiency dilakukan dengan mengurutkan nilai revenue per inventory dari yang terbesar ke terkecil. Store dengan nilai revenue per inventory tertinggi dianggap paling efisien karena mampu menghasilkan pendapatan lebih besar untuk setiap inventory yang dimiliki.
